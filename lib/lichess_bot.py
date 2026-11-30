@@ -30,23 +30,23 @@ from lib.conversation import Conversation, ChatLine
 from lib.timer import Timer, seconds, msec, hours, to_seconds
 from lib.lichess import stop
 from lib.lichess_types import (UserProfileType, EventType, GameType, GameEventType, CONTROL_QUEUE_TYPE,
-                               CORRESPONDENCE_QUEUE_TYPE, LOGGING_QUEUE_TYPE, PGN_QUEUE_TYPE)
+                               CORRESPONDENCE_QUEUE_TYPE, LOGGING_QUEUE_TYPE, PGN_QUEUE_TYPE, ActiveGames)
 from requests.exceptions import (ChunkedEncodingError, ConnectionError as RequestsConnectionError, HTTPError, ReadTimeout,
                                  RequestException)
 from rich.logging import RichHandler
 from collections import defaultdict
-from collections.abc import Iterator, MutableSequence
+from collections.abc import Generator, Iterator, MutableSequence
 from http.client import RemoteDisconnected
 from queue import Empty
 from multiprocessing.pool import Pool
 from collections import Counter
-from typing import TypedDict, cast, TypeAlias
+from typing import TypedDict, cast, TypeAlias, NotRequired
 from types import FrameType
 MULTIPROCESSING_LIST_TYPE: TypeAlias = MutableSequence[model.Challenge]
 POOL_TYPE: TypeAlias = Pool
 
 
-class PlayGameArgsType(TypedDict, total=False):
+class PlayGameArgsType(TypedDict):
     """Type hint for `play_game_args`."""
 
     li: lichess.Lichess
@@ -57,7 +57,7 @@ class PlayGameArgsType(TypedDict, total=False):
     correspondence_queue: CORRESPONDENCE_QUEUE_TYPE
     logging_queue: LOGGING_QUEUE_TYPE
     pgn_queue: PGN_QUEUE_TYPE
-    game_id: str
+    game_id: NotRequired[str]
 
 
 class VersioningType(TypedDict):
@@ -307,7 +307,7 @@ def start(li: lichess.Lichess, user_profile: UserProfileType, config: Configurat
         pgn_listener.join()
 
 
-def log_proc_count(change: str, active_games: dict[str, str]) -> None:
+def log_proc_count(change: str, active_games: ActiveGames) -> None:
     """
     Log the number of active games and their IDs.
 
@@ -315,8 +315,8 @@ def log_proc_count(change: str, active_games: dict[str, str]) -> None:
     :param active_games: A dict mapping active game IDs to opponent names.
     """
     symbol = "+++" if change == "Freed" else "---"
-    game_ids = set(active_games) or None
-    logger.info(f"{symbol} Process {change}. Count: {len(active_games)}. IDs: {game_ids}")
+    game_ids = active_games.game_ids()
+    logger.info(f"{symbol} Process {change}. Count: {len(game_ids)}. IDs: {game_ids or None}")
 
 
 def lichess_bot_main(li: lichess.Lichess,
@@ -352,9 +352,7 @@ def lichess_bot_main(li: lichess.Lichess,
     startup_correspondence_games = [game["gameId"]
                                     for game in all_games
                                     if game["speed"] == "correspondence"]
-    active_games = {game["gameId"]: game["opponent"]["username"]
-                    for game in all_games
-                    if game["gameId"] not in startup_correspondence_games}
+    active_games = ActiveGames(all_games, startup_correspondence_games)
     low_time_games: list[GameType] = []
 
     last_check_online_time = Timer(hours(1))
@@ -386,7 +384,7 @@ def lichess_bot_main(li: lichess.Lichess,
                 break
 
             if event["type"] == "local_game_done":
-                active_games.pop(event["game"]["id"], None)
+                active_games.remove_game(event["game"]["id"])
                 matchmaker.game_done()
                 log_proc_count("Freed", active_games)
                 one_game_completed = True
@@ -399,12 +397,12 @@ def lichess_bot_main(li: lichess.Lichess,
                                  recent_bot_challenges,
                                  online_block_list)
             elif event["type"] == "challengeDeclined":
-                matchmaker.declined_challenge(event)
+                matchmaker.declined_challenge(event, active_games)
             elif event["type"] == "challengeCanceled":
-                active_games.pop(event["challenge"]["id"], None)
+                active_games.remove_game(event["challenge"]["id"])
                 log_proc_count("Freed", active_games)
             elif event["type"] == "gameStart":
-                matchmaker.accepted_challenge(event)
+                matchmaker.accepted_challenge(event, active_games)
                 start_game(event,
                            pool,
                            play_game_args,
@@ -431,7 +429,7 @@ def lichess_bot_main(li: lichess.Lichess,
         close_pool(pool, active_games, config)
 
 
-def close_pool(pool: POOL_TYPE, active_games: dict[str, str], config: Configuration) -> None:
+def close_pool(pool: POOL_TYPE, active_games: ActiveGames, config: Configuration) -> None:
     """Shut down pool after possibly waiting on games to finish depending on the configuration."""
     if config.quit_after_all_games_finish:
         if active_games:
@@ -440,12 +438,20 @@ def close_pool(pool: POOL_TYPE, active_games: dict[str, str], config: Configurat
         pool.join()
 
 
+EVENT_STREAM_SILENCE_LIMIT = seconds(60)
+
+
 def next_event(control_queue: CONTROL_QUEUE_TYPE) -> EventType:
     """Get the next event from the control queue."""
     try:
-        event = control_queue.get()
+        event = control_queue.get(timeout=to_seconds(EVENT_STREAM_SILENCE_LIMIT))
         if event is None:
             return {}
+    except Empty:
+        logger.error("No events or pings from the lichess event stream in the last "
+                     f"{to_seconds(EVENT_STREAM_SILENCE_LIMIT):.0f} seconds. Restarting lichess-bot.")
+        stop.restart = True
+        return {}
     except InterruptedError:
         return {}
 
@@ -469,7 +475,7 @@ def check_in_on_correspondence_games(pool: POOL_TYPE,
                                      correspondence_queue: CORRESPONDENCE_QUEUE_TYPE,
                                      challenge_queue: MULTIPROCESSING_LIST_TYPE,
                                      play_game_args: PlayGameArgsType,
-                                     active_games: dict[str, str],
+                                     active_games: ActiveGames,
                                      max_games: int) -> None:
     """Start correspondence games."""
     global correspondence_games_to_start
@@ -483,14 +489,13 @@ def check_in_on_correspondence_games(pool: POOL_TYPE,
         return
 
     while len(active_games) < max_games and correspondence_games_to_start > 0:
-        game_id = correspondence_queue.get_nowait()
+        game_id, opponent_name = correspondence_queue.get_nowait()
         correspondence_games_to_start -= 1
         correspondence_queue.task_done()
-        opponent_name = event["game"].get("opponent", {}).get("username", "")
         start_game_thread(active_games, game_id, opponent_name, play_game_args, pool)
 
 
-def start_low_time_games(low_time_games: list[GameType], active_games: dict[str, str], max_games: int,
+def start_low_time_games(low_time_games: list[GameType], active_games: ActiveGames, max_games: int,
                          pool: POOL_TYPE, play_game_args: PlayGameArgsType) -> None:
     """Start the games based on how much time we have left."""
     low_time_games.sort(key=lambda g: g.get("secondsLeft", math.inf))
@@ -501,8 +506,8 @@ def start_low_time_games(low_time_games: list[GameType], active_games: dict[str,
         start_game_thread(active_games, game_id, opponent_name, play_game_args, pool)
 
 
-def accept_challenges(li: lichess.Lichess, challenge_queue: MULTIPROCESSING_LIST_TYPE, active_games: dict[str, str],
-                      max_games: int, max_bot_games: int) -> None:
+def accept_challenges(li: lichess.Lichess, challenge_queue: MULTIPROCESSING_LIST_TYPE,
+                      active_games: ActiveGames, max_games: int, max_bot_games: int) -> None:
     """Accept a challenge."""
     while len(active_games) < max_games and challenge_queue:
         chlng = challenge_queue[0]
@@ -519,7 +524,7 @@ def accept_challenges(li: lichess.Lichess, challenge_queue: MULTIPROCESSING_LIST
         try:
             logger.info(f"Accept {chlng}")
             li.accept_challenge(chlng.id)
-            active_games[chlng.id] = chlng.challenger.name
+            active_games.add_queued_game(chlng.id, chlng.challenger.name)
             log_proc_count("Queued", active_games)
         except (HTTPError, ReadTimeout) as exception:
             if isinstance(exception, HTTPError) and exception.response is not None and exception.response.status_code == 404:
@@ -562,10 +567,13 @@ def game_is_active(li: lichess.Lichess, game_id: str) -> bool:
     return game_id in (ongoing_game["gameId"] for ongoing_game in active_games)
 
 
-def start_game_thread(active_games: dict[str, str], game_id: str, opponent_name: str,
+def start_game_thread(active_games: ActiveGames, game_id: str, opponent_name: str,
                       play_game_args: PlayGameArgsType, pool: POOL_TYPE) -> None:
-    """Start a game thread."""
-    active_games[game_id] = opponent_name
+    """Start a game thread, unless the game already has one (e.g., a repeated `gameStart` after a reconnect)."""
+    if active_games.has_active_process(game_id):
+        logger.info(f"Game {game_id} is already being played. Not starting it again.")
+        return
+    active_games.add_active_game(game_id, opponent_name)
     log_proc_count("Used", active_games)
     play_game_args["game_id"] = game_id
 
@@ -590,7 +598,7 @@ def start_game(event: EventType,
                config: Configuration,
                startup_correspondence_games: list[str],
                correspondence_queue: CORRESPONDENCE_QUEUE_TYPE,
-               active_games: dict[str, str],
+               active_games: ActiveGames,
                low_time_games: list[GameType]) -> None:
     """
     Start a game.
@@ -603,18 +611,19 @@ def start_game(event: EventType,
     :param correspondence_queue: The queue that correspondence games are added to, to be started.
     :param active_games: A set of all the games that aren't correspondence games.
     :param low_time_games: A list of games, in which we don't have much time remaining.
+    :param games_in_progress: The games that have a running `play_game` process.
     """
     game_id = event["game"]["id"]
+    opponent_name = event["game"].get("opponent", {}).get("username", "")
     if game_id in startup_correspondence_games:
         if enough_time_to_queue(event, config):
             logger.info(f"--- Enqueue {config.url + game_id}")
-            correspondence_queue.put_nowait(game_id)
+            correspondence_queue.put_nowait((game_id, opponent_name))
         else:
             logger.info(f"--- Will start {config.url + game_id} as soon as possible")
             low_time_games.append(event["game"])
         startup_correspondence_games.remove(game_id)
     else:
-        opponent_name = event["game"].get("opponent", {}).get("username", "")
         start_game_thread(active_games, game_id, opponent_name, play_game_args, pool)
 
 
@@ -682,8 +691,8 @@ def play_game(li: lichess.Lichess,
     thread_logging_configurer(logging_queue)
     logger = logging.getLogger(__name__)
 
-    with li.get_game_stream(game_id) as response:
-        lines = response.iter_lines()
+    with contextlib.ExitStack() as game_streams:
+        lines = game_streams.enter_context(contextlib.closing(game_stream_lines(li, game_id)))
 
         # Initial response of stream will be the full game info. Store it.
         initial_state = json.loads(next(lines).decode("utf-8"))
@@ -721,9 +730,11 @@ def play_game(li: lichess.Lichess,
             disconnect_time = correspondence_disconnect_time if not game.state.get("moves") else seconds(0)
             prior_game = None
             board = chess.Board()
-            game_stream = itertools.chain([json.dumps(game.state).encode("utf-8")], lines)
+            game_stream: Iterator[bytes] = itertools.chain([json.dumps(game.state).encode("utf-8")], lines)
             quit_after_all_games_finish = config.quit_after_all_games_finish
             stay_in_game = True
+            reopen_delay = seconds(0)
+            last_reopen = Timer()
             while stay_in_game and (not stop.terminated or quit_after_all_games_finish) and not stop.force_quit:
                 move_attempted = False
                 try:
@@ -773,13 +784,88 @@ def play_game(li: lichess.Lichess,
                     elif u_type == "ping" and should_exit_game(board, game, prior_game, li, is_correspondence):
                         stay_in_game = False
                 except (HTTPError, ReadTimeout, RemoteDisconnected, ChunkedEncodingError, RequestsConnectionError,
-                        StopIteration) as e:
-                    stopped = isinstance(e, StopIteration)
-                    stay_in_game = not stopped and (move_attempted or game_is_active(li, game.id))
+                        lichess.RateLimitedError, StopIteration) as e:
+                    if should_reopen_game_stream(li, game, e):
+                        reopen_delay = game_stream_reopen_delay(reopen_delay, last_reopen)
+                        time.sleep(to_seconds(reopen_delay))
+                        last_reopen.reset()
+                        lines.close()
+                        lines = game_streams.enter_context(contextlib.closing(reconnect_game_stream(li, game.id)))
+                        game_stream = lines
+                        prior_game = None
+                    else:
+                        stay_in_game = not isinstance(e, StopIteration) and move_attempted
 
             pgn_record = try_get_pgn_game_record(li, config, game, board, engine)
         final_queue_entries(control_queue, correspondence_queue, game, is_correspondence, pgn_record, pgn_queue)
         delete_takeback_record(game)
+
+
+def should_reopen_game_stream(li: lichess.Lichess, game: model.Game, error: Exception) -> bool:
+    """
+    Decide whether to reopen the stream of a game after an error, waiting out a rate limit first.
+
+    The stream is reopened whenever the game is still active. The new stream starts with the current game state,
+    so play resumes after a dropped stream, and a move that failed to send is played again.
+
+    A game whose stream has already sent the final game state is never reopened, even if lichess still lists it
+    as ongoing: that list can lag behind the end of a game, e.g., after an opponent ran out of time.
+    """
+    if is_game_over(game):
+        return False
+    if isinstance(error, lichess.RateLimitedError):
+        logger.warning(f"{error} Waiting before reconnecting to {game.url()}.")
+        time.sleep(to_seconds(error.timeout))
+    if not game_is_active(li, game.id):
+        return False
+    reason = "Game stream ended" if isinstance(error, StopIteration) else f"{type(error).__name__} ({error})"
+    logger.warning(f"{reason} for {game.url()} but the game is still active. Reconnecting.")
+    return True
+
+
+GAME_STREAM_STABLE_TIME = seconds(60)
+MAX_GAME_STREAM_REOPEN_DELAY = seconds(30)
+
+
+def game_stream_reopen_delay(previous_delay: datetime.timedelta, last_reopen: Timer) -> datetime.timedelta:
+    """
+    Get how long to wait before reopening a game stream.
+
+    The first reopen, and one after the stream has stayed open for a while, happen at once. A stream that fails
+    again soon after it was reopened waits twice as long as before, up to a limit, so lichess.org is not flooded.
+
+    :param last_reopen: Reset at every reopen. A new `Timer()` is already expired, so the first reopen happens at once
+        and gives the timer the duration a reopened stream must stay open to count as stable.
+    """
+    if last_reopen.is_expired():
+        last_reopen.duration = GAME_STREAM_STABLE_TIME
+        return seconds(0)
+    return min(max(previous_delay * 2, seconds(1)), MAX_GAME_STREAM_REOPEN_DELAY)
+
+
+def game_stream_lines(li: lichess.Lichess, game_id: str) -> Generator[bytes, None, None]:
+    """
+    Yield the lines of a game stream.
+
+    The stream is opened on the first `next()` and closed when the generator ends or is closed.
+    """
+    with li.get_game_stream(game_id) as response:
+        yield from response.iter_lines()
+
+
+def reconnect_game_stream(li: lichess.Lichess, game_id: str) -> Generator[bytes, None, None]:
+    """
+    Open a new stream for a game that is still being played, starting with the current game state.
+
+    The stream is opened on the first `next()`, so connection errors reach the same handler as errors on the old stream.
+    If the new stream ends at once, so does this one. Closing the generator closes the stream.
+    """
+    with contextlib.closing(game_stream_lines(li, game_id)) as lines:
+        game_full = next(lines, None)
+        if game_full is None:
+            return
+        yield json.dumps(json.loads(game_full.decode("utf-8"))["state"]).encode("utf-8")
+        yield from lines
 
 
 def read_takeback_record(game: model.Game) -> int:
@@ -933,7 +1019,7 @@ def final_queue_entries(control_queue: CONTROL_QUEUE_TYPE, correspondence_queue:
     """
     if is_correspondence and not is_game_over(game):
         logger.info(f"--- Disconnecting from {game.url()}")
-        correspondence_queue.put_nowait(game.id)
+        correspondence_queue.put_nowait((game.id, game.opponent.name))
     else:
         logger.info(f"--- {game.url()} Game over")
 
@@ -963,7 +1049,7 @@ def tell_user_game_result(game: model.Game, board: chess.Board) -> None:
 
     if winner is not None:
         logger.info(f"{winning_name} won!")
-    elif termination in [model.Termination.DRAW, model.Termination.TIMEOUT]:
+    elif termination in [model.Termination.DRAW, model.Termination.STALEMATE, model.Termination.TIMEOUT]:
         logger.info("Game ended in a draw.")
     else:
         logger.info("Game adjourned.")

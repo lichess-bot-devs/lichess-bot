@@ -4,13 +4,13 @@ from urllib.parse import urljoin
 import logging
 import datetime
 import chess
-from enum import Enum
+from enum import StrEnum
 from typing import ClassVar
 from lib.blocklist import OnlineBlocklist
 from lib.timer import Timer, msec, seconds, sec_str, to_msec, to_seconds, years
 from lib.config import Configuration
 from collections import defaultdict, Counter
-from lib.lichess_types import UserProfileType, ChallengeType, GameEventType, PlayerType
+from lib.lichess_types import UserProfileType, ChallengeType, GameEventType, PlayerType, ActiveGames
 
 logger = logging.getLogger(__name__)
 
@@ -178,12 +178,13 @@ class Challenge:
         return self.__str__()
 
 
-class Termination(str, Enum):
+class Termination(StrEnum):
     """The possible game terminations."""
 
     MATE = "mate"
     TIMEOUT = "outoftime"
     RESIGN = "resign"
+    STALEMATE = "stalemate"
     ABORT = "aborted"
     DRAW = "draw"
 
@@ -214,7 +215,7 @@ class Game:
         self.opponent = self.black if self.is_white else self.white
         self.base_url = base_url
         self.game_start = datetime.datetime.fromtimestamp(to_seconds(msec(game_info["createdAt"])),
-                                                          tz=datetime.timezone.utc)
+                                                          tz=datetime.UTC)
         self.abort_time = Timer(abort_time)
         self.terminate_time = Timer(self.clock_initial + self.clock_increment + abort_time + seconds(60))
         self.disconnect_time = Timer(seconds(0))
@@ -277,7 +278,7 @@ class Game:
 
     def result(self) -> str:
         """Get the result of the game."""
-        class GameEnding(str, Enum):
+        class GameEnding(StrEnum):
             WHITE_WINS = "1-0"
             BLACK_WINS = "0-1"
             DRAW = "1/2-1/2"
@@ -290,7 +291,7 @@ class Game:
             result = GameEnding.WHITE_WINS
         elif winner == "black":
             result = GameEnding.BLACK_WINS
-        elif termination in [Termination.DRAW, Termination.TIMEOUT]:
+        elif termination in [Termination.DRAW, Termination.STALEMATE, Termination.TIMEOUT]:
             result = GameEnding.DRAW
         else:
             result = GameEnding.INCOMPLETE
@@ -321,7 +322,7 @@ class Player:
         return name in cls.bot_names
 
     @classmethod
-    def count_bot_games(cls, active_games: dict[str, str]) -> int:
+    def count_bot_games(cls, active_games: ActiveGames) -> int:
         """
         Count active games whose opponent is known to be a bot.
 
@@ -329,8 +330,7 @@ class Player:
         "BOT sseh-c"), while `bot_names` holds bare usernames. Compare the bare
         username (the last whitespace-separated token) so the two match.
         """
-        return sum(1 for name in active_games.values()
-                   if cls.is_bot_name(name.split()[-1] if name else name))
+        return len(list(filter(cls.is_bot_name, (name.split()[-1] for name in active_games.opponent_names()))))
 
     def __init__(self, player_info: PlayerType) -> None:
         """:param player_info: Contains information about a player."""

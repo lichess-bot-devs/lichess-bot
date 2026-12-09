@@ -67,6 +67,10 @@ class RateLimitedError(RuntimeError):
         self.timeout = timeout
 
 
+class ChallengeTimeoutError(RuntimeError):
+    """Exception raised when creating a challenge times out. It is not retried, since the challenge may exist."""
+
+
 def is_new_rate_limit(response: requests.models.Response) -> bool:
     """Check if the status code is 429, which means that we are rate limited."""
     return response.status_code == 429
@@ -269,7 +273,13 @@ class Lichess:
         logging.getLogger("backoff").setLevel(self.logging_level)
         path_template = self.get_path_template(endpoint_name)
         url = urljoin(self.baseUrl, path_template.format(*template_args))
-        response = self.session.post(url, data=data, headers=headers, params=params, json=payload, timeout=2)
+        try:
+            response = self.session.post(url, data=data, headers=headers, params=params, json=payload, timeout=2)
+        except ReadTimeout as e:
+            if endpoint_name == "challenge":
+                # Lichess may have created the challenge anyway, so sending it again could create a second one.
+                raise ChallengeTimeoutError("Creating the challenge timed out. Not retrying.") from e
+            raise
 
         if endpoint_name == "challenge":
             return self.handle_challenge(response)

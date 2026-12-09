@@ -1142,8 +1142,9 @@ def pgn_game_record(li: lichess.Lichess, config: Configuration, game: model.Game
         if next_lichess_node:
             lichess_node = next_lichess_node
             current_node.set_clock(lichess_node.clock())
-            if current_node.comment != lichess_node.comment:
-                current_node.comment = f"{current_node.comment} {lichess_node.comment}".strip()
+            current_comments = set(current_node.comments)
+            lichess_comments = set(lichess_node.comments)
+            current_node.comments = list(current_comments | lichess_comments)
 
         commentary = engine.comment_for_board_index(index)
         pv_node = current_node.parent.add_line(commentary["pv"]) if "pv" in commentary else current_node

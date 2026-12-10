@@ -190,7 +190,7 @@ def test_challenge_429_without_retry_after_uses_exponential_backoff() -> None:
 def lichess_with_session(session: Mock) -> lichess.Lichess:
     """Create a minimal Lichess instance that sends its requests to a mock session."""
     li = lichess_without_init()
-    li.baseUrl = "https://lichess.org/"
+    li.baseUrl = ""
     li.logging_level = logging.DEBUG
     li.session = session
     return li

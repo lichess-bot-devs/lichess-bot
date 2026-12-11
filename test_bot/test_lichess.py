@@ -4,13 +4,13 @@ from lib import lichess
 from lib.timer import Timer, seconds
 from lib.lichess_types import GameType, PublicDataType, TOKEN_TESTS_TYPE, UserProfileType
 from collections import defaultdict
-from requests.exceptions import HTTPError
+from requests.exceptions import HTTPError, ReadTimeout
 from requests.models import Response
 import logging
 import os
 import pytest
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def mock_response(status_code: int, body: dict[str, object], headers: dict[str, str] | None = None) -> Response:
@@ -185,6 +185,38 @@ def test_challenge_429_without_retry_after_uses_exponential_backoff() -> None:
     assert first_response["rate_limit_timeout"] == seconds(60)
     assert second_response["rate_limit_timeout"] == seconds(120)
     assert li.challenge_rate_limit_backoff == seconds(240)
+
+
+def lichess_with_session(session: Mock) -> lichess.Lichess:
+    """Create a minimal Lichess instance that sends its requests to a mock session."""
+    li = lichess_without_init()
+    li.baseUrl = ""
+    li.logging_level = logging.DEBUG
+    li.session = session
+    return li
+
+
+def test_challenge_read_timeout_is_not_retried() -> None:
+    """A challenge that timed out may still have been created, so sending it again could start two games."""
+    session = Mock()
+    session.post.side_effect = ReadTimeout("Read timed out.")
+    li = lichess_with_session(session)
+
+    with pytest.raises(lichess.ChallengeTimeoutError):
+        li.challenge("opponent", {"rated": True, "variant": "standard", "clock.limit": 180, "clock.increment": 2})
+
+    session.post.assert_called_once()
+
+
+def test_other_posts_are_retried_after_read_timeout() -> None:
+    """Requests that cannot create anything twice are still retried after a read timeout."""
+    session = Mock()
+    session.post.side_effect = [ReadTimeout("Read timed out."), mock_response(200, {"ok": True})]
+    li = lichess_with_session(session)
+
+    li.cancel("challenge_id")
+
+    assert session.post.call_count == 2
 
 
 def test_over_long_chat_message_is_not_sent() -> None:

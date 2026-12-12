@@ -9,6 +9,7 @@ lichess_bot_auto_logs/*
 *.pgn
 *.log
 *.txt
+matchmaking_blocklist.json
 TEMP/*
 .env
 .env

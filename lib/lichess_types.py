@@ -168,6 +168,13 @@ class TimeControlType(TypedDict, total=False):
     initial: int
 
 
+class RateLimitType(TypedDict, total=False):
+    """Type hint for Lichess ratelimit error details."""
+
+    key: str
+    seconds: Union[int, float]
+
+
 class ChallengeType(TypedDict, total=False):
     """Type hint for challenge."""
 
@@ -188,6 +195,8 @@ class ChallengeType(TypedDict, total=False):
     declineReason: str
     declineReasonKey: str
     initialFen: str
+    error: str
+    ratelimit: RateLimitType
 
 
 class EventType(TypedDict, total=False):

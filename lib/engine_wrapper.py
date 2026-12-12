@@ -5,6 +5,7 @@ import chess.engine
 import chess.polyglot
 import chess.syzygy
 import chess.gaviota
+import chess.chesstb
 import chess
 import subprocess
 import logging
@@ -1030,6 +1031,9 @@ def get_egtb_move(board: chess.Board, game: model.Game, lichess_bot_tbs: Configu
     if best_move is None:
         best_move, wdl = get_gaviota(board, game, lichess_bot_tbs.gaviota)
         source = "lichess-bot-source:Gaviota EGTB"
+    if best_move is None:
+        best_move, wdl = get_chesstb(board, game, lichess_bot_tbs.chesstb)
+        source = "lichess-bot-source:ChessTB EGTB"
     if best_move:
         can_offer_draw = draw_or_resign_cfg.offer_draw_enabled
         offer_draw_for_zero = draw_or_resign_cfg.offer_draw_for_egtb_zero
@@ -1080,15 +1084,22 @@ def get_lichess_egtb_move(li: lichess.Lichess, game: model.Game, board: chess.Bo
     If `move_quality` is `suggest`, then it will return a list of moves for the engine to choose from.
     """
     name_to_wld = {"loss": -2,
+                   "syzygy-loss": -1,
                    "maybe-loss": -1,
                    "blessed-loss": -1,
                    "draw": 0,
                    "cursed-win": 1,
                    "maybe-win": 1,
+                   "syzygy-win": 1,
                    "win": 2}
+
+    def negate(value: int | None) -> int | None:
+        return -value if value is not None else None
+
     pieces = chess.popcount(board.occupied)
     max_pieces = 8 if board.uci_variant == "chess" else 6
     metric: Literal["dtz", "dtc"] = "dtz" if pieces < 8 else "dtc"
+    mate_metric: Literal["dtm", "dtw"] = "dtw" if board.uci_variant == "antichess" else "dtm"
     is_op1 = is_op1_position(board)
     if pieces <= max_pieces and (pieces < 8 or is_op1):
         data = li.online_book_get(f"https://tablebase.lichess.ovh/{variant}",
@@ -1096,17 +1107,15 @@ def get_lichess_egtb_move(li: lichess.Lichess, game: model.Game, board: chess.Bo
         if quality == "best":
             move = data["moves"][0]["uci"]
             wdl = name_to_wld[data["moves"][0]["category"]] * -1
-            dtz = data["moves"][0][metric] * -1
-            dtm = data["moves"][0]["dtm"]
-            if dtm:
-                dtm *= -1
+            dtz = negate(data["moves"][0][metric])
+            dtm = negate(data["moves"][0][mate_metric])
             logger.info(f"Got move {move} from tablebase.lichess.ovh (wdl: {wdl}, {metric}: {dtz}, dtm: {dtm})"
                         f" for game {game.id}")
         else:  # quality == "suggest":
             best_wdl = name_to_wld[data["moves"][0]["category"]] * -1
 
             def good_enough(possible_move: LichessEGTBMoveType) -> bool:
-                return name_to_wld[possible_move["category"]] * -1 == best_wdl
+                return possible_move["category"] == data["moves"][0]["category"]
 
             possible_moves = list(filter(good_enough, data["moves"]))
             if len(possible_moves) > 1:
@@ -1118,10 +1127,8 @@ def get_lichess_egtb_move(li: lichess.Lichess, game: model.Game, board: chess.Bo
                 best_move = possible_moves[0]
                 move = best_move["uci"]
                 wdl = name_to_wld[best_move["category"]] * -1
-                dtz = best_move[metric] * -1
-                dtm = best_move["dtm"]
-                if dtm:
-                    dtm *= -1
+                dtz = negate(best_move[metric])
+                dtm = negate(best_move[mate_metric])
                 logger.info(f"Got move {move} from tablebase.lichess.ovh (wdl: {wdl}, {metric}: {dtz}, dtm: {dtm})"
                             f" for game {game.id}")
 
@@ -1136,50 +1143,35 @@ def get_chessdb_egtb_move(li: lichess.Lichess, game: model.Game, board: chess.Bo
 
     If `move_quality` is `suggest`, then it will return a list of moves for the engine to choose from.
     """
-    def score_to_wdl(score: int) -> int:
-        return piecewise_function([(-20000, "e", -2),
-                                   (0, "e", -1),
-                                   (0, "i", 0),
-                                   (20000, "i", 1)], 2, score)
-
     def score_to_dtz(score: int) -> int:
-        return piecewise_function([(-20000, "e", -30000 - score),
+        return piecewise_function([(-20000, "e", -25000 - score),
                                    (0, "e", -20000 - score),
                                    (0, "i", 0),
-                                   (20000, "i", 20000 - score)], 30000 - score, score)
+                                   (20000, "i", 20000 - score)], 25000 - score, score)
 
-    action = "querypv" if quality == "best" else "queryall"
     data = li.online_book_get("https://www.chessdb.cn/cdb.php",
-                              params={"action": action, "board": board.fen(), "json": 1})
-    if data["status"] == "ok":
-        if quality == "best":
-            score = data["score"]
-            move = data["pv"][0]
-            wdl = score_to_wdl(score)
-            dtz = score_to_dtz(score)
-            logger.info(f"Got move {move} from chessdb.cn (wdl: {wdl}, dtz: {dtz}) for game {game.id}")
-        else:  # quality == "suggest"
-            best_wdl = score_to_wdl(data["moves"][0]["score"])
+                              params={"action": "queryall", "board": board.fen(), "json": 1, "endgame": 1})
+    if data["status"] != "ok":
+        return None, -3, {}
 
-            def good_enough(move: ChessDBMoveType) -> bool:
-                return score_to_wdl(move["score"]) == best_wdl
+    moves = {}
+    for chessdb_move in cast(list[ChessDBMoveType], data["moves"]):
+        board_after_move = board.copy(stack=False)
+        board_after_move.push_uci(chessdb_move["uci"])
+        dtz = 1 if board_after_move.is_checkmate() else score_to_dtz(chessdb_move["score"])
+        moves[chessdb_move["uci"]] = adjust_dtz_for_halfmove_clock(dtz, board_after_move)
 
-            possible_moves = list(filter(good_enough, cast(list[ChessDBMoveType], data["moves"])))
-            if len(possible_moves) > 1:
-                wdl = score_to_wdl(possible_moves[0]["score"])
-                move_list = [move["uci"] for move in possible_moves]
-                logger.info(f"Suggesting moves from from chessdb.cn (wdl: {wdl}) for game {game.id}")
-                return move_list, wdl, {"string": "lichess-bot-source:ChessDB EGTB"}
-            else:
-                best_move = possible_moves[0]
-                score = best_move["score"]
-                move = best_move["uci"]
-                wdl = score_to_wdl(score)
-                dtz = score_to_dtz(score)
-                logger.info(f"Got move {move} from chessdb.cn (wdl: {wdl}, dtz: {dtz}) for game {game.id}")
-
-        return move, wdl, {"string": "lichess-bot-source:ChessDB EGTB"}
-    return None, -3, {}
+    best_wdl = max(map(dtz_to_wdl, moves.values()))
+    good_moves = [(move, dtz) for move, dtz in moves.items() if dtz_to_wdl(dtz) == best_wdl]
+    if quality == "suggest" and len(good_moves) > 1:
+        move_list = [move for move, dtz in good_moves]
+        logger.info(f"Suggesting moves from chessdb.cn (wdl: {best_wdl}) for game {game.id}")
+        return move_list, best_wdl, {"string": "lichess-bot-source:ChessDB EGTB"}
+    # There can be multiple moves with the same dtz.
+    best_dtz = min(good_moves, key=itemgetter(1))[1]
+    move = random.choice([move for move, dtz in good_moves if dtz == best_dtz])
+    logger.info(f"Got move {move} from chessdb.cn (wdl: {best_wdl}, dtz: {best_dtz}) for game {game.id}")
+    return move, best_wdl, {"string": "lichess-bot-source:ChessDB EGTB"}
 
 
 def get_syzygy(board: chess.Board, game: model.Game,
@@ -1197,7 +1189,7 @@ def get_syzygy(board: chess.Board, game: model.Game,
     move: chess.Move | list[chess.Move]
     move_quality = syzygy_cfg.move_quality
 
-    with chess.syzygy.open_tablebase(syzygy_cfg.paths[0]) as tablebase:
+    with chess.syzygy.open_tablebase(syzygy_cfg.paths[0], VariantBoard=type(board)) as tablebase:
         for path in syzygy_cfg.paths[1:]:
             tablebase.add_directory(path)
 
@@ -1216,7 +1208,7 @@ def get_syzygy(board: chess.Board, game: model.Game,
             move = random.choice(best_moves)
             logger.info(f"Got move {move.uci()} from syzygy (wdl: {best_wdl}, dtz: {best_dtz}) for game {game.id}")
             return move, best_wdl
-        except KeyError:
+        except (KeyError, OSError):
             # Attempt to only get the WDL score. It returns moves of quality="suggest", even if quality is set to "best".
             try:
                 moves = score_syzygy_moves(board, lambda tablebase, b: -tablebase.probe_wdl(b), tablebase)
@@ -1231,7 +1223,7 @@ def get_syzygy(board: chess.Board, game: model.Game,
                     move = good_chess_moves[0]
                     logger.info(f"Got move {move.uci()} from syzygy (wdl: {best_wdl}) for game {game.id}")
                 return move, best_wdl
-            except KeyError:
+            except (KeyError, OSError):
                 return None, -3
 
 
@@ -1241,8 +1233,14 @@ def dtz_scorer(tablebase: chess.syzygy.Tablebase, board: chess.Board) -> int | f
 
     For a zeroing move (capture or pawn move), a DTZ of +/-0.5 is returned.
     """
-    dtz: int | float = -tablebase.probe_dtz(board)
-    dtz = dtz if board.halfmove_clock or not dtz else math.copysign(.5, dtz)
+    return adjust_dtz_for_halfmove_clock(-tablebase.probe_dtz(board), board)
+
+
+def adjust_dtz_for_halfmove_clock(dtz: float, board: chess.Board) -> float:
+    """Add the halfmove clock to the syzygy DTZ of the position after a move."""
+    if abs(dtz) == 1 and (board.is_checkmate() or board.is_variant_end()):
+        return math.copysign(.25, dtz)
+    dtz = dtz if board.halfmove_clock or not dtz else math.copysign(100.5 if abs(dtz) > 100 else .5, dtz)
     return dtz + (math.copysign(board.halfmove_clock, dtz) if dtz else 0)
 
 
@@ -1312,6 +1310,8 @@ def get_gaviota(board: chess.Board, game: model.Game,
 
 def dtm_scorer(tablebase: chess.gaviota.NativeTablebase | chess.gaviota.PythonTablebase, board: chess.Board) -> int:
     """Score a position based on a gaviota DTM egtb."""
+    if board.is_checkmate():
+        return 1
     dtm = -tablebase.probe_dtm(board)
     return dtm + int(math.copysign(board.halfmove_clock, dtm) if dtm else 0)
 
@@ -1338,25 +1338,126 @@ def good_enough_gaviota_moves(good_moves: list[tuple[chess.Move, int]], best_dtm
     :param min_dtm_to_consider_as_wdl_1: The minimum DTM score to consider as WDL=1.
     :return: A list of the moves that are good enough to consider.
     """
-    if best_dtm < 100:
+    if 0 < best_dtm <= 100:
         # If a move had wdl=2 and dtz=98, but halfmove_clock is 4 then the real wdl=1 and dtz=102, so we
         # want to avoid these positions, if there is a move where even when we add the halfmove_clock the
         # dtz is still <100.
-        return [(move, dtm) for move, dtm in good_moves if dtm < 100]
-    if best_dtm < min_dtm_to_consider_as_wdl_1:
+        return [(move, dtm) for move, dtm in good_moves if dtm <= 100]
+    if 0 < best_dtm < min_dtm_to_consider_as_wdl_1:
         # If a move had wdl=2 and dtz=98, but halfmove_clock is 4 then the real wdl=1 and dtz=102, so we
         # want to avoid these positions, if there is a move where even when we add the halfmove_clock the
         # dtz is still <100.
         return [(move, dtm) for move, dtm in good_moves if dtm < min_dtm_to_consider_as_wdl_1]
-    if best_dtm <= -min_dtm_to_consider_as_wdl_1:
+    if best_dtm < -min_dtm_to_consider_as_wdl_1:
         # If a move had wdl=-2 and dtz=-98, but halfmove_clock is 4 then the real wdl=-1 and dtz=-102, so we
         # want to only choose between the moves where the real wdl=-1.
-        return [(move, dtm) for move, dtm in good_moves if dtm <= -min_dtm_to_consider_as_wdl_1]
-    if best_dtm <= -100:
+        return [(move, dtm) for move, dtm in good_moves if dtm < -min_dtm_to_consider_as_wdl_1]
+    if best_dtm < -100:
         # If a move had wdl=-2 and dtz=-98, but halfmove_clock is 4 then the real wdl=-1 and dtz=-102, so we
         # want to only choose between the moves where the real wdl=-1.
-        return [(move, dtm) for move, dtm in good_moves if dtm <= -100]
+        return [(move, dtm) for move, dtm in good_moves if dtm < -100]
     return good_moves
+
+
+def get_chesstb(board: chess.Board, game: model.Game,
+                chesstb_cfg: Configuration) -> tuple[chess.Move | list[chess.Move] | None, int]:
+    """
+    Get a move from local chesstb egtbs.
+
+    If `move_quality` is `suggest`, then it will return a list of moves for the engine to choose from.
+    """
+    if (not chesstb_cfg.enabled
+            or chess.popcount(board.occupied) > chesstb_cfg.max_pieces
+            or board.uci_variant != "chess"):
+        return None, -3
+
+    move: chess.Move | list[chess.Move]
+    move_quality = chesstb_cfg.move_quality
+
+    with chess.chesstb.open_tablebase(chesstb_cfg.paths[0]) as tablebase:
+        for path in chesstb_cfg.paths[1:]:
+            tablebase.add_directory(path)
+
+        try:
+            moves = score_chesstb_moves(board, chesstb_dtz_scorer, tablebase)
+
+            best_wdl = max(map(dtz_to_wdl, moves.values()))
+            good_moves = [(move, dtz) for move, dtz in moves.items() if dtz_to_wdl(dtz) == best_wdl]
+            if move_quality == "suggest" and len(good_moves) > 1:
+                move = [chess_move for chess_move, dtz in good_moves]
+                logger.info(f"Suggesting moves from chesstb (wdl: {best_wdl}) for game {game.id}")
+                return move, best_wdl
+            # Prefer the best dtm50, and then the best dtz. There can be multiple moves with the same dtm50 and dtz.
+            good_moves = best_chesstb_dtm50_moves(tablebase, board, good_moves)
+            best_dtz = min(good_moves, key=itemgetter(1))[1]
+            best_moves = [chess_move for chess_move, dtz in good_moves if dtz == best_dtz]
+            move = random.choice(best_moves)
+            dtc, dtm, dtm50 = chesstb_distances_after_move(tablebase, board, move)
+            logger.info(f"Got move {move.uci()} from chesstb (wdl: {best_wdl}, dtz: {best_dtz}, dtc: {dtc}, dtm: {dtm},"
+                        f" dtm50: {dtm50}) for game {game.id}")
+            return move, best_wdl
+        except KeyError:
+            # Attempt to only get the WDL score. It returns moves of quality="suggest", even if quality is set to "best".
+            try:
+                moves = score_chesstb_moves(board, lambda tablebase, b: -tablebase.probe_wdl(b), tablebase)
+                best_wdl = int(max(moves.values()))  # int is there only for mypy.
+                good_chess_moves = [chess_move for chess_move, wdl in moves.items() if wdl == best_wdl]
+                logger.debug("Found moves using 'move_quality'='suggest'. We didn't find an '.lzdtz' file for this endgame."
+                             if move_quality == "best" else "")
+                if len(good_chess_moves) > 1:
+                    move = good_chess_moves
+                    logger.info(f"Suggesting moves from chesstb (wdl: {best_wdl}) for game {game.id}")
+                else:
+                    move = good_chess_moves[0]
+                    logger.info(f"Got move {move.uci()} from chesstb (wdl: {best_wdl}) for game {game.id}")
+                return move, best_wdl
+            except KeyError:
+                return None, -3
+
+
+def chesstb_dtz_scorer(tablebase: chess.chesstb.Tablebase, board: chess.Board) -> int | float:
+    """Score a position based on a chesstb DTZ egtb."""
+    if board.is_checkmate():
+        return adjust_dtz_for_halfmove_clock(1, board)
+    dtz: int | float = -tablebase.probe_dtz(board)
+    if 0 < abs(dtz) <= 100 and abs(tablebase.probe_wdl(board)) == 1:
+        dtz += math.copysign(100, dtz)
+    return adjust_dtz_for_halfmove_clock(dtz, board)
+
+
+def best_chesstb_dtm50_moves(tablebase: chess.chesstb.Tablebase, board: chess.Board,
+                             good_moves: list[tuple[chess.Move, int | float]]) -> list[tuple[chess.Move, int | float]]:
+    """Keep only the moves with the best DTM."""
+    dtm50_keys = []
+    for move, _ in good_moves:
+        board_after_move = board.copy(stack=False)
+        board_after_move.push(move)
+        try:
+            # Chesstb has no tables for only kings.
+            game_over = chess.popcount(board_after_move.occupied) == 2 or board_after_move.is_checkmate()
+            dtm50 = 0 if game_over else tablebase.probe_dtm50(board_after_move)
+        except KeyError:
+            return good_moves
+        if dtm50 < 0 or board_after_move.is_checkmate():
+            dtm50_keys.append((0, -dtm50))
+        elif dtm50 == 0:
+            dtm50_keys.append((1, 0))
+        else:
+            dtm50_keys.append((2, -dtm50))
+    best_key = min(dtm50_keys)
+    return [move_and_dtz for move_and_dtz, key in zip(good_moves, dtm50_keys, strict=True) if key == best_key]
+
+
+def chesstb_distances_after_move(tablebase: chess.chesstb.Tablebase, board: chess.Board,
+                                 move: chess.Move) -> tuple[tuple[int, int] | None, int | None, int | None]:
+    """Get the DTC, DTM and DTM50 after a move from the point of view of the side making the move."""
+    board_after_move = board.copy(stack=False)
+    board_after_move.push(move)
+    result = tablebase.probe(board_after_move)
+    dtc = (result.dtc[0], -result.dtc[1]) if result.dtc is not None else None
+    dtm = -result.dtm if result.dtm is not None else None
+    dtm50 = -result.dtm50 if result.dtm50 is not None else None
+    return dtc, dtm, dtm50
 
 
 def piecewise_function(range_definitions: list[tuple[float, Literal["e", "i"], int]], last_value: int,
@@ -1413,9 +1514,9 @@ def score_syzygy_moves(board: chess.Board,
     """Score all the moves using syzygy egtbs."""
     moves = {}
     for move in board.legal_moves:
-        board.push(move)
-        moves[move] = scorer(tablebase, board)
-        board.pop()
+        board_after_move = board.copy(stack=False)
+        board_after_move.push(move)
+        moves[move] = scorer(tablebase, board_after_move)
     return moves
 
 
@@ -1426,7 +1527,21 @@ def score_gaviota_moves(board: chess.Board,
     """Score all the moves using gaviota egtbs."""
     moves = {}
     for move in board.legal_moves:
-        board.push(move)
-        moves[move] = scorer(tablebase, board)
-        board.pop()
+        board_after_move = board.copy(stack=False)
+        board_after_move.push(move)
+        moves[move] = scorer(tablebase, board_after_move)
+    return moves
+
+
+def score_chesstb_moves(board: chess.Board,
+                        scorer: Callable[[chess.chesstb.Tablebase, chess.Board], int] |
+                                Callable[[chess.chesstb.Tablebase, chess.Board], int | float],
+                        tablebase: chess.chesstb.Tablebase) -> dict[chess.Move, int | float]:
+    """Score all the moves using chesstb egtbs."""
+    moves = {}
+    for move in board.legal_moves:
+        board_after_move = board.copy(stack=False)
+        board_after_move.push(move)
+        # Chesstb has no tables for only kings.
+        moves[move] = 0 if chess.popcount(board_after_move.occupied) == 2 else scorer(tablebase, board_after_move)
     return moves

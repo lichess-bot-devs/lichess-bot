@@ -26,8 +26,8 @@ while True:
         send_command("readyok")
     elif command == "go":
         if mode in ("matching", "mismatched"):
-            send_command("info string Sharp line chosen: e2e4 (eval: -37) -> d2d4 | Alternatives: g1f3 (-37)")
+            send_command("info string Sharp line chosen: e2e4 (eval: -37) -> e7e5 | Alternatives: g1f3 (-37)")
         if mode in ("matching", "mismatched", "alternatives_only"):
-            send_command("info string Other sharp lines available: g1f3 -> d2d4")
+            send_command("info string Other sharp lines available: g1f3 -> e7e5")
         bestmove = "d2d4" if mode == "mismatched" else "e2e4"
         send_command(f"bestmove {bestmove}")

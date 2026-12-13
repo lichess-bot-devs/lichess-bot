@@ -82,14 +82,55 @@ PONDERPV_CHARACTERS = 6  # The length of ", Pv: ".
 # Matches the UCI info string a "Sharp Margin"-capable engine (e.g. sharp-rustic) emits when it deviates from its
 # top engine move to a sharper alternative, e.g.:
 # "info string Sharp line chosen: c2c3 (eval: -37) -> b2b4 | Alternatives: e2e4 (-37), d2d3 (-37), e2e3 (-37)"
-SHARP_LINE_CHOSEN_RE = re.compile(r"Sharp line chosen:\s*(?P<move>\S+)\s*\(eval:\s*(?P<eval>-?\d+)\)")
+SHARP_LINE_CHOSEN_RE = re.compile(
+    r"Sharp line chosen:\s*(?P<move>\S+)\s*\(eval:\s*(?P<eval>-?\d+)\)"
+    r"\s*->\s*(?P<continuation>\S+)"
+    r"\s*\|\s*Alternatives:\s*(?P<best_move>\S+)\s*\((?P<best_eval>-?\d+)\)"
+)
 
 
 class SharpLineChoice(NamedTuple):
-    """The move and evaluation (in centipawns) that the engine's Sharp Margin option chose over its top engine move."""
+    """
+    The sharp move the engine chose, its forced continuation, and the top alternative it declined.
+
+    Evaluations are in centipawns. `continuation` is the reply after `->` (what the opponent must play).
+    `best_move` / `best_eval_cp` are the first entry under `Alternatives:`.
+    """
 
     move: str
     eval_cp: int
+    continuation: str
+    best_move: str
+    best_eval_cp: int
+
+
+def _uci_to_san_or_uci(board: chess.Board, uci: str) -> str:
+    """Prefer SAN for a legal UCI move on `board`; fall back to the UCI string if conversion fails."""
+    try:
+        parsed = chess.Move.from_uci(uci)
+        if parsed not in board.legal_moves:
+            return uci
+        return board.san(parsed)
+    except (ValueError, chess.IllegalMoveError, chess.InvalidMoveError):
+        return uci
+
+
+def _continuation_to_san_or_uci(board: chess.Board, sharp_move: chess.Move, continuation_uci: str) -> str:
+    """
+    Prefer SAN for the forced continuation after the sharp move.
+
+    Tries the position after playing the sharp move first (true opponent replies). If that is not legal there,
+    falls back to SAN from the search position (some engines report a same-side PV ply after `->`).
+    """
+    board_after = board.copy(stack=False)
+    try:
+        board_after.push(sharp_move)
+    except (ValueError, chess.IllegalMoveError, chess.InvalidMoveError):
+        return _uci_to_san_or_uci(board, continuation_uci)
+    after_san = _uci_to_san_or_uci(board_after, continuation_uci)
+    if after_san != continuation_uci:
+        return after_san
+    return _uci_to_san_or_uci(board, continuation_uci)
 
 
 def sharp_line_chat_text(sharp_line: Optional[SharpLineChoice], board: chess.Board,
@@ -97,8 +138,9 @@ def sharp_line_chat_text(sharp_line: Optional[SharpLineChoice], board: chess.Boa
     """
     Build the spectator chat message for a sharp line, if the move that was actually played was the sharp line.
 
-    The evaluation is shown in pawns, rounded to 2 decimal places, matching `EngineWrapper.readable_score`, which is
-    how this bot already displays evaluations elsewhere (e.g. the `!eval` chat command).
+    Evaluations are shown in pawns, rounded to 2 decimal places, matching `EngineWrapper.readable_score`, which is
+    how this bot already displays evaluations elsewhere (e.g. the `!eval` chat command). Moves prefer SAN when the
+    board can convert them, otherwise UCI.
 
     :param sharp_line: The sharp line chosen during the search for `move`, if any.
     :param board: The position `move` was chosen from.
@@ -107,9 +149,16 @@ def sharp_line_chat_text(sharp_line: Optional[SharpLineChoice], board: chess.Boa
     """
     if not sharp_line or move.move is None or move.move.uci() != sharp_line.move:
         return None
-    san_move = board.san(move.move)
+
+    sharp_san = _uci_to_san_or_uci(board, sharp_line.move)
+    continuation_san = _continuation_to_san_or_uci(board, move.move, sharp_line.continuation)
+    best_san = _uci_to_san_or_uci(board, sharp_line.best_move)
+
     eval_pawns = round(sharp_line.eval_cp / 100, 2)
-    return f"Sharp line chosen: {san_move} - {eval_pawns}"
+    best_eval_pawns = round(sharp_line.best_eval_cp / 100, 2)
+    return (f"Sharp move\n"
+            f"{sharp_san} - {continuation_san} ({eval_pawns})\n"
+            f"Actual best move was {best_san} ({best_eval_pawns})")
 
 
 class EngineWrapper:
@@ -550,7 +599,13 @@ class _LoggingUCIProtocol(chess.engine.UciProtocol):
             return
         match = SHARP_LINE_CHOSEN_RE.search(line)
         if match:
-            self.sharp_line_chosen = SharpLineChoice(match["move"], int(match["eval"]))
+            self.sharp_line_chosen = SharpLineChoice(
+                match["move"],
+                int(match["eval"]),
+                match["continuation"],
+                match["best_move"],
+                int(match["best_eval"]),
+            )
 
 
 class _SilencedLoggingUCIProtocol(_LoggingUCIProtocol):

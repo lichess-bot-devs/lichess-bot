@@ -414,12 +414,12 @@ def sharp_line_engine_config(mode: str) -> config.Configuration:
 
 @pytest.mark.timeout(30, method="thread")
 def test_sharp_line_chosen_captured_from_info_string() -> None:
-    """A "Sharp line chosen" info string should be captured as the move and evaluation the engine deviated to."""
+    """A "Sharp line chosen" info string should capture move, eval, continuation, and first alternative."""
     with engine_wrapper.create_engine(sharp_line_engine_config("matching")) as engine:
         result = engine.search(chess.Board(), chess.engine.Limit(time=0.1), False, False, [])
     logger.info("Finished testing that a sharp line chosen info string is captured")
     assert result.move == chess.Move.from_uci("e2e4")
-    assert engine.sharp_line_chosen == engine_wrapper.SharpLineChoice("e2e4", -37)
+    assert engine.sharp_line_chosen == engine_wrapper.SharpLineChoice("e2e4", -37, "e7e5", "g1f3", -37)
 
 
 @pytest.mark.timeout(30, method="thread")
@@ -458,17 +458,18 @@ def test_cancelled_ponder_does_not_leak_a_stale_sharp_line() -> None:
 
 
 def test_sharp_line_chat_text_for_the_played_move() -> None:
-    """A chat message is built when the move actually played is the chosen sharp line."""
+    """A multiline chat message is built when the move actually played is the chosen sharp line."""
     board = chess.Board()
-    sharp_line = engine_wrapper.SharpLineChoice("e2e4", -37)
+    sharp_line = engine_wrapper.SharpLineChoice("e2e4", -37, "e7e5", "g1f3", -37)
     move = chess.engine.PlayResult(chess.Move.from_uci("e2e4"), None)
-    assert engine_wrapper.sharp_line_chat_text(sharp_line, board, move) == "Sharp line chosen: e4 - -0.37"
+    expected = "Sharp move\ne4 - e5 (-0.37)\nActual best move was Nf3 (-0.37)"
+    assert engine_wrapper.sharp_line_chat_text(sharp_line, board, move) == expected
 
 
 def test_sharp_line_chat_text_for_a_different_played_move() -> None:
     """No chat message is built if the move actually played differs from the chosen sharp line."""
     board = chess.Board()
-    sharp_line = engine_wrapper.SharpLineChoice("e2e4", -37)
+    sharp_line = engine_wrapper.SharpLineChoice("e2e4", -37, "e7e5", "g1f3", -37)
     move = chess.engine.PlayResult(chess.Move.from_uci("d2d4"), None)
     assert engine_wrapper.sharp_line_chat_text(sharp_line, board, move) is None
 

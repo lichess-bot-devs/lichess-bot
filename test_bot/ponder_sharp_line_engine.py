@@ -25,7 +25,7 @@ while True:
             # Wait for the "stop" (cancelled, prediction missed) or "ponderhit" (prediction confirmed) that ends
             # the ponder search, simulating a stray info string the engine emits while winding down.
             if input().strip() == "stop":
-                send_command("info string Sharp line chosen: g1f3 (eval: -37) -> b1c3 | Alternatives: d2d4 (-37)")
+                send_command("info string Sharp line chosen: g1f3 (eval: -37) -> b8c6 | Alternatives: d2d4 (-37)")
             send_command("bestmove e7e5")
         elif real_search_count == 0:
             real_search_count = 1

@@ -630,12 +630,11 @@ def get_homemade_engine(name: str) -> type[MinimalEngine]:
     """
     import homemade
     from test_bot import homemade as test_homemade
-    engine: type[MinimalEngine]
     if name.endswith(test_suffix):  # Test only.
         engine = getattr(test_homemade, name.removesuffix(test_suffix))
     else:
         engine = getattr(homemade, name)
-    return engine
+    return cast(type[MinimalEngine], engine)
 
 
 def move_time(board: chess.Board,

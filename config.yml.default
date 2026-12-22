@@ -88,6 +88,12 @@ engine:                            # Engine settings.
       max_pieces: 5
       min_dtm_to_consider_as_wdl_1: 120 # The minimum DTM to consider as syzygy WDL=1/-1. Set to 100 to disable.
       move_quality: "best"         # One of "best" or "suggest" (it takes all the moves with the same WDL and tells the engine to only consider these; will move instantly if there is only 1 "good" move).
+    chesstb:
+      enabled: false               # Whether or not to use local chesstb endgame tablebases.
+      paths:                       # Paths to ChessTB endgame tablebases.
+        - "engines/chesstb"
+      max_pieces: 7                # Maximum number of pieces in the endgame tablebase.
+      move_quality: "best"         # One of "best" or "suggest" (it takes all the moves with the same WDL and tells the engine to only consider these; will move instantly if there is only 1 "good" move).
 
 # engine_options:                  # Any custom command line params to pass to the engine.
 #   cpuct: 3.1

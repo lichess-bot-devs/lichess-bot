@@ -199,6 +199,9 @@ def insert_default_values(CONFIG: CONFIG_DICT_TYPE) -> None:
     set_config_default(CONFIG, "engine", "lichess_bot_tbs", "gaviota", key="max_pieces", default=5)
     set_config_default(CONFIG, "engine", "lichess_bot_tbs", "gaviota", key="move_quality", default="best")
     set_config_default(CONFIG, "engine", "lichess_bot_tbs", "gaviota", key="min_dtm_to_consider_as_wdl_1", default=120)
+    set_config_default(CONFIG, "engine", "lichess_bot_tbs", "chesstb", key="enabled", default=False)
+    set_config_default(CONFIG, "engine", "lichess_bot_tbs", "chesstb", key="max_pieces", default=7)
+    set_config_default(CONFIG, "engine", "lichess_bot_tbs", "chesstb", key="move_quality", default="best")
     set_config_default(CONFIG, "engine", "polyglot", key="enabled", default=False)
     set_config_default(CONFIG, "engine", "polyglot", key="max_depth", default=8)
     set_config_default(CONFIG, "engine", "polyglot", key="selection", default="weighted_random")
@@ -311,7 +314,8 @@ def validate_config(CONFIG: CONFIG_DICT_TYPE) -> None:
     if CONFIG["engine"]["protocol"] == "xboard":
         for section, subsection in (("online_moves", "online_egtb"),
                                     ("lichess_bot_tbs", "syzygy"),
-                                    ("lichess_bot_tbs", "gaviota")):
+                                    ("lichess_bot_tbs", "gaviota"),
+                                    ("lichess_bot_tbs", "chesstb")):
             online_section = (CONFIG["engine"].get(section) or {}).get(subsection) or {}
             config_assert(online_section.get("move_quality") != "suggest" or not online_section.get("enabled"),
                           f"XBoard engines can't be used with `move_quality` set to `suggest` in {subsection}.")
@@ -417,7 +421,7 @@ def validate_config(CONFIG: CONFIG_DICT_TYPE) -> None:
 
     lichess_tbs_config = CONFIG["engine"].get("lichess_bot_tbs") or {}
     quality_selections = ["best", "suggest"]
-    for tb in ["syzygy", "gaviota"]:
+    for tb in ["syzygy", "gaviota", "chesstb"]:
         selection = (lichess_tbs_config.get(tb) or {}).get("move_quality")
         config_assert(selection in quality_selections,
                       f"`{selection}` is not a valid choice for `engine:lichess_bot_tbs:{tb}:move_quality`. "

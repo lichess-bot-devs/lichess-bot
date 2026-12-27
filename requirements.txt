@@ -1,4 +1,4 @@
-chess~=2.0
+chess==2.1.0
 PyYAML~=6.0
 requests~=2.34
 backoff~=2.2

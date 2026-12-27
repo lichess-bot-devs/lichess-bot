@@ -136,15 +136,16 @@ will precede the `go` command to start thinking with `sd 5`. The other `go_comma
     - Configurations only in `online_egtb`:
         - `max_pieces`: The maximum number of pieces in the current board for which the tablebase will be consulted.
         - `source`: One of `chessdb` or `lichess`. Lichess also has tablebases for atomic and antichess while chessdb only has those for standard.
-- `lichess_bot_tbs`: This section gives your bot access to various resources for choosing moves like syzygy and gaviota endgame tablebases. There are two sections that correspond to two different endgame tablebases:
+- `lichess_bot_tbs`: This section gives your bot access to various resources for choosing moves like syzygy, gaviota and chesstb endgame tablebases. There are three sections that correspond to three different endgame tablebases:
     1. `syzygy`: Get moves from syzygy tablebases. `.*tbw` have to be always provided. Syzygy TBs are generally smaller that gaviota TBs.
     2. `gaviota`: Get moves from gaviota tablebases.
+    3. `chesstb`: Get moves from [ChessTB](https://github.com/noobpwnftw/chesstb) tablebases. `.lzw` have to be always provided.
     - Configurations common to all:
         - `enabled`: Whether to use the tablebases at all.
         - `paths`: The paths to the tablebases.
         - `max_pieces`: The maximum number of pieces in the current board for which the tablebase will be consulted.
         - `move_quality`: Choice of `best` or `suggest`.
-            - `best`: Choose only the highest scoring move. When using `syzygy`, if `.*tbz` files are not provided, the bot will attempt to get a move using `move_quality` = `suggest`.
+            - `best`: Choose only the highest scoring move. When using `syzygy`, if `.*tbz` files are not provided, the bot will attempt to get a move using `move_quality` = `suggest`. The same applies to `chesstb` if `.lzdtz` files are not provided.
             - `suggest`: Let the engine choose between the top moves. The top moves are the all the moves that have the best WDL. Can't be used with XBoard engines.
     - Configurations only in `gaviota`:
         - `min_dtm_to_consider_as_wdl_1`: The minimum DTM to consider as syzygy WDL=1/-1. Setting it to 100 will disable it.

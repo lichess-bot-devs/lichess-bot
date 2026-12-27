@@ -400,9 +400,11 @@ class LichessEGTBMoveType(TypedDict):
     variant_win: bool
     variant_loss: bool
     insufficient_material: bool
-    dtz: int
+    dtz: int | None
     precise_dtz: int | None
+    dtc: int | None
     dtm: int | None
+    dtw: int | None
     category: str
 
 
@@ -436,10 +438,11 @@ class OnlineMoveType(TypedDict):
     variant_win: bool
     variant_loss: bool
     insufficient_material: bool
-    dtz: int
+    dtz: int | None
     precise_dtz: int | None
     dtm: int | None
-    dtc: int
+    dtw: int | None
+    dtc: int | None
     category: str
 
 
@@ -452,10 +455,11 @@ class OnlineType(TypedDict):
     variant_win: NotRequired[bool]
     variant_loss: NotRequired[bool]
     insufficient_material: NotRequired[bool]
-    dtz: NotRequired[int]
+    dtz: NotRequired[int | None]
     precise_dtz: NotRequired[int | None]
     dtm: NotRequired[int | None]
-    dtc: NotRequired[int]
+    dtw: NotRequired[int | None]
+    dtc: NotRequired[int | None]
     category: NotRequired[str]
     # moves: list[LichessEGTBMoveType]
 

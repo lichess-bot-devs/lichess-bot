@@ -1413,8 +1413,10 @@ def score_syzygy_moves(board: chess.Board,
     moves = {}
     for move in board.legal_moves:
         board.push(move)
-        moves[move] = scorer(tablebase, board)
-        board.pop()
+        try:
+            moves[move] = scorer(tablebase, board)
+        finally:
+            board.pop()
     return moves
 
 
@@ -1426,6 +1428,8 @@ def score_gaviota_moves(board: chess.Board,
     moves = {}
     for move in board.legal_moves:
         board.push(move)
-        moves[move] = scorer(tablebase, board)
-        board.pop()
+        try:
+            moves[move] = scorer(tablebase, board)
+        finally:
+            board.pop()
     return moves

@@ -98,7 +98,9 @@ class Challenge:
         rating_diff: int | None = challenge_cfg.rating_difference
 
         if rating_diff is not None:
-            bot_rating = user_profile.get("perfs", {}).get(self.perf_name.lower(), {}).get("rating")
+            # Variants have their own rating. Other games are rated by speed.
+            perf_key = self.speed if self.variant in ["standard", "fromPosition"] else self.variant
+            bot_rating = user_profile.get("perfs", {}).get(perf_key, {}).get("rating")
             if bot_rating:
                 min_rating = max(min_rating, bot_rating - rating_diff)
                 max_rating = min(max_rating, bot_rating + rating_diff)

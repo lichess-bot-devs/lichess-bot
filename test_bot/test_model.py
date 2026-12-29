@@ -144,6 +144,14 @@ def test_challenge_rating_filters() -> None:
     position_challenge_model = model.Challenge(position_challenge, user_profile)
     assert position_challenge_model.is_supported_rating(configuration, user_profile) is False
 
+    # Lichess sends the challenger's rating for the speed even if the position has chess960 castling rights
+    user_profile["perfs"]["chess960"] = {"games": 100, "rating": 2100, "rd": 150, "prog": -10}
+    chess960_fen = "brnkrqnb/pppppppp/8/8/8/8/PPPPPPPP/BRNKRQNB w KQkq - 0 1"
+    assert model.is_chess_960(chess960_fen) is True
+    position_960_challenge: ChallengeType = {**position_challenge, "initialFen": chess960_fen}
+    position_960_challenge_model = model.Challenge(position_960_challenge, user_profile)
+    assert position_960_challenge_model.is_supported_rating(configuration, user_profile) is False
+
     # Test with AI opponent (no rating) - should always accept
     CONFIG["challenge"]["rating_difference"] = None
     CONFIG["challenge"]["max_rating"] = 1000

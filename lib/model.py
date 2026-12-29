@@ -98,7 +98,8 @@ class Challenge:
         rating_diff: int | None = challenge_cfg.rating_difference
 
         if rating_diff is not None:
-            # Variants have their own rating. Other games are rated by speed.
+            # Variants have their own rating. Other games use the rating for the speed, as does the challenger's rating from
+            # lichess. This includes From Position games with chess960 castling rights.
             perf_key = self.speed if self.variant in ["standard", "fromPosition"] else self.variant
             bot_rating = user_profile.get("perfs", {}).get(perf_key, {}).get("rating")
             if bot_rating:

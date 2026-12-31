@@ -98,6 +98,7 @@ class EngineWrapper:
         self.engine: chess.engine.SimpleEngine | FillerEngine
         self.scores: list[chess.engine.PovScore] = []
         self.draw_or_resign = draw_or_resign
+        self.last_draw_offer_ply: int | None = None
         self.go_commands = Configuration(cast(GO_COMMANDS_TYPE, options.pop("go_commands", {})) or {})
         self.move_commentary: list[InfoStrDict] = []
         self.comment_start_index = -1
@@ -207,7 +208,24 @@ class EngineWrapper:
         if best_move.resigned and len(board.move_stack) >= 2:
             li.resign(game.id)
         else:
+            self.limit_draw_offers(best_move, board, game)
             li.make_move(game.id, best_move)
+
+    def limit_draw_offers(self, result: chess.engine.PlayResult, board: chess.Board, game: model.Game) -> None:
+        """
+        Send a draw offer at most once every `offer_draw_interval` of the bot's moves.
+
+        A move that carries a draw offer takes longer for lichess to process, which adds up in long drawn endgames
+        at short time controls. A draw offered by the opponent is always accepted, whatever the interval.
+        """
+        if not result.draw_offered or check_for_draw_offer(game):
+            return
+        interval = self.draw_or_resign.offer_draw_interval
+        ply = len(board.move_stack)
+        if self.last_draw_offer_ply is not None and ply - self.last_draw_offer_ply < 2 * interval:
+            result.draw_offered = False
+        else:
+            self.last_draw_offer_ply = ply
 
     def add_go_commands(self, time_limit: chess.engine.Limit) -> chess.engine.Limit:
         """Add extra commands to send to the engine. For example, to search for 1000 nodes or up to depth 10."""

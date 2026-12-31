@@ -164,6 +164,7 @@ def insert_default_values(CONFIG: CONFIG_DICT_TYPE) -> None:
     set_config_default(CONFIG, "engine", "draw_or_resign", key="offer_draw_moves", default=5)
     set_config_default(CONFIG, "engine", "draw_or_resign", key="offer_draw_score", default=0)
     set_config_default(CONFIG, "engine", "draw_or_resign", key="offer_draw_pieces", default=10)
+    set_config_default(CONFIG, "engine", "draw_or_resign", key="offer_draw_interval", default=1)
     set_config_default(CONFIG, "engine", "online_moves", key="max_out_of_book_moves", default=10)
     set_config_default(CONFIG, "engine", "online_moves", key="max_retries", default=2, force_empty_values=True)
     set_config_default(CONFIG, "engine", "online_moves", key="max_depth", default=math.inf, force_empty_values=True)
@@ -322,6 +323,11 @@ def validate_config(CONFIG: CONFIG_DICT_TYPE) -> None:
 
     config_warn(CONFIG["challenge"]["concurrency"] > 0, "With challenge.concurrency set to 0, the bot won't accept or create "
                                                         "any challenges.")
+
+    offer_draw_interval = CONFIG["engine"]["draw_or_resign"]["offer_draw_interval"]
+    config_assert(isinstance(offer_draw_interval, int) and not isinstance(offer_draw_interval, bool)
+                  and offer_draw_interval >= 1,
+                  "engine.draw_or_resign.offer_draw_interval must be a whole number of at least 1.")
 
     config_assert(0 <= CONFIG["challenge"]["games_reserved_for_humans"] <= CONFIG["challenge"]["concurrency"],
                   "challenge.games_reserved_for_humans must be between 0 and challenge.concurrency.")

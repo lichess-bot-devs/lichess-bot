@@ -161,6 +161,7 @@ will precede the `go` command to start thinking with `sd 5`. The other `go_comma
     - `offer_draw_for_egtb_zero`: If true the bot will offer/accept draw in positions where the online_egtb returns a wdl of 0.
     - `offer_draw_moves`: The absolute value of the evaluation has to be less than or equal to `offer_draw_score` for `offer_draw_moves` amount of moves for the bot to offer/accept draw.
     - `offer_draw_pieces`: The bot only offers/accepts draws if the position has less than or equal to `offer_draw_pieces` pieces.
+    - `offer_draw_interval`: Once the conditions above are met, the bot offers a draw on only one of every `offer_draw_interval` of its moves (default 1, an offer on every move). A move that carries a draw offer takes lichess noticeably longer to process, so in long drawn endgames at short time controls a larger interval saves clock time. A draw offered by the opponent is still accepted on any move.
 
   Note: If a game reaches 300 moves and no checkmate is delivered on move 300, it is adjudicated as a draw and shows up in the logs as _draw by agreement_ (see [this discussion](https://lichess.org/forum/general-chess-discussion/lichess-300-move-rule-forced-draw) and [this commit](https://github.com/lichess-org/lila/commit/f8921999115878a98431cd722b267281793b7f6f)). That's a lichess-specific behavior which doesn't depend on lichess-bot version or configuration.
 

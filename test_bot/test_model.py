@@ -129,6 +129,29 @@ def test_challenge_rating_filters() -> None:
     assert challenge_model.is_supported(configuration, recent_challenges, Counter(), online_block_list, user_profile) == (
         False, "generic")
 
+    # Test that rating_difference uses the bot's rating for the variant, or for the speed if there is no variant rating
+    user_profile["perfs"]["kingOfTheHill"] = {"games": 100, "rating": 2100, "rd": 150, "prog": -10}
+    koth_challenge: ChallengeType = {**challenge,
+                                     "variant": {"key": "kingOfTheHill", "name": "King of the Hill", "short": "KotH"},
+                                     "perf": {"icon": "\ue032", "name": "King of the Hill"}}
+    koth_challenge_model = model.Challenge(koth_challenge, user_profile)
+    assert koth_challenge_model.is_supported_rating(configuration, user_profile) is True
+    user_profile["perfs"]["kingOfTheHill"]["rating"] = 3000
+    assert koth_challenge_model.is_supported_rating(configuration, user_profile) is False
+
+    position_challenge: ChallengeType = {**challenge,
+                                         "variant": {"key": "fromPosition", "name": "From Position", "short": "FEN"}}
+    position_challenge_model = model.Challenge(position_challenge, user_profile)
+    assert position_challenge_model.is_supported_rating(configuration, user_profile) is False
+
+    # Lichess sends the challenger's rating for the speed even if the position has chess960 castling rights
+    user_profile["perfs"]["chess960"] = {"games": 100, "rating": 2100, "rd": 150, "prog": -10}
+    chess960_fen = "brnkrqnb/pppppppp/8/8/8/8/PPPPPPPP/BRNKRQNB w KQkq - 0 1"
+    assert model.is_chess_960(chess960_fen) is True
+    position_960_challenge: ChallengeType = {**position_challenge, "initialFen": chess960_fen}
+    position_960_challenge_model = model.Challenge(position_960_challenge, user_profile)
+    assert position_960_challenge_model.is_supported_rating(configuration, user_profile) is False
+
     # Test with AI opponent (no rating) - should always accept
     CONFIG["challenge"]["rating_difference"] = None
     CONFIG["challenge"]["max_rating"] = 1000
